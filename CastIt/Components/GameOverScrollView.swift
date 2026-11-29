@@ -11,7 +11,7 @@ import UIKit
 
 class GameOverScrollView: UIView {
     
-    var gameVC: GameViewController
+    unowned let gameVC: GameViewController
     
     init(gameVC: GameViewController) {
         self.gameVC = gameVC
@@ -92,11 +92,16 @@ class GameOverScrollView: UIView {
     func setContinueScrollConstraint() {
        
         
+        let preferredScrollWidth = scroll.widthAnchor.constraint(equalToConstant: 537 * 0.8)
+        preferredScrollWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             scroll.centerXAnchor.constraint(equalTo: centerXAnchor),
             scroll.centerYAnchor.constraint(equalTo: centerYAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: 408 * 0.8),
-            scroll.widthAnchor.constraint(equalToConstant: 537 * 0.8),
+            scroll.widthAnchor.constraint(lessThanOrEqualToConstant: 537 * 0.8),
+            scroll.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -16),
+            scroll.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24),
+            scroll.widthAnchor.constraint(equalTo: scroll.heightAnchor, multiplier: 537.0 / 408.0),
+            preferredScrollWidth,
             
             gameOverText.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 70),
             gameOverText.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),

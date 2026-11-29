@@ -11,7 +11,7 @@ import AVFAudio
 
 class AudioManager {
     
-    let parent: SKScene
+    private weak var parent: SKScene?
     var audioPlayer: AVAudioPlayer!
     
     // soundFX assets
@@ -25,18 +25,19 @@ class AudioManager {
     }
     func playProjetileSound() {
         print("running fx")
-        parent.run(projetile)
+        parent?.run(projetile)
     }
     
     func playImpactSound() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            self.parent.run(self.impact)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self = self else { return }
+            self.parent?.run(self.impact)
         }
     }
     
     func playDyingSound() {
         print("running fx")
-        parent.run(dying)
+        parent?.run(dying)
     }
     
     func playingStatusMusic() {

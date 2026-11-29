@@ -1,109 +1,225 @@
-//
-//  AppDelegate.swift
-//  CastIt
-//
-//  Created by Guilerme Barciki on 31/01/22.
-//
-
 import UIKit
-import Firebase
-import SpriteKit
-import FBSDKCoreKit
-import AppTrackingTransparency
-import AdSupport
+import FirebaseCore
+import FirebaseAnalytics
+import GoogleMobileAds
+import UserMessagingPlatform
 
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {
-    
     var window: UIWindow?
-    
-    
-    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         FirebaseApp.configure()
-        LeaderboardManager.shared.authenticateLocalPlayer(presentingVC: nil)
-        Settings.setAdvertiserTrackingEnabled(true)
-        Settings.shared.isAutoLogAppEventsEnabled = true
-        Settings.shared.isAdvertiserIDCollectionEnabled = true
-        ApplicationDelegate.shared.application(
-                            application,
-                            didFinishLaunchingWithOptions: launchOptions)
-
+        // ATT is not consent to analytics. Leave optional analytics off until a
+        // separate, documented opt-in exists. Defaults also apply before configure().
+        Analytics.setAnalyticsCollectionEnabled(false)
         return true
-    }
-    
-    func applicationWillResignActive(_ application: UIApplication) {
-//        let view = self.window?.rootViewController?.view as! SKView
-//        view.isPaused = true
-        
-    }
-
-    func applicationDidEnterBackground(_ application: UIApplication) {
-    }
-
-    func applicationWillEnterForeground(_ application: UIApplication) {
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
-//        let view = self.window?.rootViewController?.view as! SKView
-//        view.isPaused = false
-        requestDataPermission()
+        AdConsent.shared.refreshAfterActivation()
     }
-    
-    
-    func application(
-        _ app: UIApplication,
-        open url: URL,
-        options: [UIApplication.OpenURLOptionsKey : Any] = [:]
-    ) -> Bool {
-        ApplicationDelegate.shared.application(
-            app,
-            open: url,
-            sourceApplication: options[UIApplication.OpenURLOptionsKey.sourceApplication] as? String,
-            annotation: options[UIApplication.OpenURLOptionsKey.annotation]
-        )
-    }
-    
-    func requestDataPermission() {
-            if #available(iOS 14, *) {
-                
-                
-                ATTrackingManager.requestTrackingAuthorization(completionHandler: { status in
-                    switch status {
-                    case .authorized:
-                        // Tracking authorization dialog was shown
-                        // and we are authorized
-                        Settings.setAdvertiserTrackingEnabled(true)
-                        Settings.shared.isAutoLogAppEventsEnabled = true
-                        Settings.shared.isAdvertiserIDCollectionEnabled = true
-                        Analytics.setUserProperty("true",
-                        forName: AnalyticsUserPropertyAllowAdPersonalizationSignals)
-                                            Analytics.setAnalyticsCollectionEnabled(true)
-                        print("Authorized")
-                    case .denied:
-                        // Tracking authorization dialog was
-                        // shown and permission is denied
-                        
-                        Settings.setAdvertiserTrackingEnabled(false)
-                        Settings.shared.isAutoLogAppEventsEnabled = false
-                        Settings.shared.isAdvertiserIDCollectionEnabled = false
-                        Analytics.setUserProperty("false",
-                        forName: AnalyticsUserPropertyAllowAdPersonalizationSignals)
-                                            Analytics.setAnalyticsCollectionEnabled(false)
-                        print("Denied")
-                    case .notDetermined:
-                        // Tracking authorization dialog has not been shown
-                        print("Not Determined")
-                    case .restricted:
-                        print("Restricted")
-                    @unknown default:
-                        print("Unknown")
-                    }
-                })
-            } else {
-                //you got permission to track, iOS 14 is not yet installed
-            }
-        }
 }
 
+enum AdUnits {
+    static var useTestAds: Bool {
+        #if DEBUG
+        return true
+        #else
+        return ProcessInfo.processInfo.arguments.contains("-CastItTestAds")
+        #endif
+    }
+    static var banner: String {
+        useTestAds ? "ca-app-pub-3940256099942544/2934735716" : "ca-app-pub-4847648071121480/2504562618"
+    }
+    static var interstitial: String {
+        useTestAds ? "ca-app-pub-3940256099942544/4411468910" : "ca-app-pub-4847648071121480/3965567108"
+    }
+    static var rewarded: String {
+        useTestAds ? "ca-app-pub-3940256099942544/1712485313" : "ca-app-pub-4847648071121480/6672633254"
+    }
+}
 
+final class AdConsent {
+    static let shared = AdConsent()
+    static let changed = Notification.Name("CastItAdConsentChanged")
+    private var gathering = false
+    private var gathered = false
+    private var starting = false
+    private var started = false
+    private var trackingStatus = ATTrackingManager.trackingAuthorizationStatus
+    var canRequestAds: Bool {
+        !gathering && gathered && started && ConsentInformation.shared.canRequestAds
+    }
+    var privacyOptionsRequired: Bool {
+        ConsentInformation.shared.privacyOptionsRequirementStatus == .required
+    }
+
+    func gather(from presenter: UIViewController, completion: @escaping () -> Void) {
+        guard !gathering else { return }
+        if gathered {
+            completion()
+            return
+        }
+        gathering = true
+        notify()
+        ConsentInformation.shared.requestConsentInfoUpdate(with: RequestParameters()) { [weak presenter] error in
+            guard let presenter = presenter else {
+                self.gathering = false
+                return
+            }
+            if let error = error {
+                logAdError("consent update", error)
+                self.finish(completion)
+                return
+            }
+            ConsentForm.loadAndPresentIfRequired(from: presenter) { error in
+                if let error = error { logAdError("consent form", error) }
+                self.finish(completion)
+            }
+        }
+    }
+
+    private func finish(_ completion: @escaping () -> Void) {
+        gathering = false
+        gathered = true
+        // UMP can use valid stored choices after a network error. First-launch
+        // failure has canRequestAds=false and never starts Mobile Ads.
+        startIfAllowed()
+        notify()
+        completion()
+    }
+
+    private func startIfAllowed() {
+        guard gathered, ConsentInformation.shared.canRequestAds, !started, !starting else { return }
+        starting = true
+        MobileAds.shared.start { _ in
+            DispatchQueue.main.async {
+                self.starting = false
+                self.started = true
+                self.notify()
+            }
+        }
+    }
+
+    func presentOptions(from presenter: UIViewController) {
+        guard !gathering, privacyOptionsRequired else { return }
+        gathering = true
+        notify() // Clear ads obtained using the previous choices.
+        ConsentForm.presentPrivacyOptionsForm(from: presenter) { error in
+            if let error = error { logAdError("privacy options", error) }
+            self.gathering = false
+            self.startIfAllowed()
+            self.notify()
+        }
+    }
+
+    func retry(from presenter: UIViewController, completion: @escaping () -> Void) {
+        guard !gathering else { return }
+        gathered = false
+        gather(from: presenter, completion: completion)
+    }
+
+    func refreshAfterActivation() {
+        let status = ATTrackingManager.trackingAuthorizationStatus
+        guard trackingStatus != status else { return }
+        trackingStatus = status
+        // Invalidate ads when ATT changes in Settings; new requests use the
+        // current system authorization. UMP owns any configured ATT explanation.
+        notify()
+    }
+
+    private func notify() {
+        NotificationCenter.default.post(name: Self.changed, object: nil)
+    }
+}
+
+import AppTrackingTransparency
+
+func logAdError(_ operation: String, _ error: Error) {
+    let error = error as NSError
+    // Do not dump responseInfo or userInfo, which may contain request details.
+    let response = error.userInfo["GADErrorUserInfoKeyResponseInfo"] as? ResponseInfo
+    print("Ads \(operation): domain=\(error.domain) code=\(error.code) responseID=\(response?.responseIdentifier ?? "none")")
+}
+
+/// Shared adaptive banner setup. Owning controllers keep this object alive.
+final class AdaptiveBanner: NSObject, BannerViewDelegate {
+    private weak var controller: UIViewController?
+    private var banner: BannerView?
+    private var width: CGFloat = 0
+    private var retry: DispatchWorkItem?
+    private var failures = 0
+
+    init(controller: UIViewController) {
+        self.controller = controller
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(consentChanged), name: AdConsent.changed, object: nil)
+    }
+
+    func update() {
+        guard let controller = controller, controller.viewIfLoaded?.window != nil,
+              controller.presentedViewController == nil, AdConsent.shared.canRequestAds else {
+            banner?.isHidden = true
+            return
+        }
+        let availableWidth = floor(controller.view.safeAreaLayoutGuide.layoutFrame.width)
+        guard availableWidth > 0 else { return }
+        if banner != nil && width == availableWidth {
+            banner?.isHidden = false
+            return
+        }
+        banner?.removeFromSuperview()
+        width = availableWidth
+        let view = BannerView(adSize: landscapeAnchoredAdaptiveBanner(width: availableWidth))
+        view.adUnitID = AdUnits.banner
+        view.rootViewController = controller
+        view.delegate = self
+        view.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.centerXAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.centerXAnchor),
+            view.bottomAnchor.constraint(equalTo: controller.view.safeAreaLayoutGuide.bottomAnchor)
+        ])
+        banner = view
+        view.load(Request())
+    }
+
+    func hide() {
+        banner?.isHidden = true
+        retry?.cancel()
+    }
+
+    @objc private func consentChanged() {
+        retry?.cancel()
+        banner?.removeFromSuperview()
+        banner = nil
+        width = 0
+        failures = 0
+        update()
+    }
+
+    func bannerViewDidReceiveAd(_ bannerView: BannerView) {
+        failures = 0
+    }
+
+    func bannerView(_ bannerView: BannerView, didFailToReceiveAdWithError error: Error) {
+        logAdError("banner load", error)
+        failures += 1
+        guard failures <= 3 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, let controller = self.controller,
+                  controller.viewIfLoaded?.window != nil, controller.presentedViewController == nil,
+                  AdConsent.shared.canRequestAds else { return }
+            self.banner?.load(Request())
+        }
+        retry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(15 * failures), execute: work)
+    }
+
+    deinit {
+        retry?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+}

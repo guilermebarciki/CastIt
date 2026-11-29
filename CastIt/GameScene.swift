@@ -16,7 +16,7 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
     var dTime = TimeInterval(0)
     weak var gameVC: GameViewController!
     var playTimeForAD = TimeInterval(0)
-    let timeForAD = TimeInterval(0)
+    let timeForAD = TimeInterval(120)
     var score: Double = 0.0
     var canContinue = true
     var isGamePaused = false
@@ -100,8 +100,7 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
         case .wantContinue:
             gameVC.removePauseButton()
             if playTimeForAD >= timeForAD {
-                gameVC.showInterstitialAD()
-                playTimeForAD = 0
+                if gameVC.showInterstitialAD() { playTimeForAD = 0 }
             }
             gameVC.addContinueScroll()
         
@@ -113,14 +112,13 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
             AnalyticsManager.shared.log(event: .levelEnd)
             AnalyticsManager.shared.log(event: .levelScore(score))
             AnalyticsManager.shared.log(event: .levelCastMisses(castMisses))
-            AnalyticsManager.shared.log(event: .levelScorePerSecond(score/currentPlayTime))
+            if currentPlayTime > 0 { AnalyticsManager.shared.log(event: .levelScorePerSecond(score/currentPlayTime)) }
             AnalyticsManager.shared.log(event: .levelTime(currentPlayTime))
             audioManager.gameoverStatusMusic()
             //reset()
             
             if playTimeForAD >= timeForAD {
-//                gameVC.showInterstitialAD()
-                playTimeForAD = 0
+//                if gameVC.showInterstitialAD() { playTimeForAD = 0 }
             }
             LeaderboardManager.shared.updateScore(with: Int(score * 10)) //TODO fix * 10
         }
@@ -139,10 +137,26 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
     }
     
     @objc func appMovedToBackground() {
-        magicTouch.clear()
+        magicTouch?.clear()
+        guard status == .playing, !isGamePaused else { return }
+        pauseGame()
+        if !gameVC.showingRewardAd && !gameVC.showingInterstitialAd {
+            gameVC.pauseButtonPressed()
+        }
     }
-    
+
     @objc func appBackFromBackground() {
+        lastUpdate = 0
+        // Pause menu requires an explicit Continue. Never resume into enemies.
+        if status == .playing && isGamePaused &&
+            !gameVC.showingRewardAd && !gameVC.showingInterstitialAd {
+            gameVC.pauseButtonPressed()
+        }
+    }
+
+    override func willMove(from view: SKView) {
+        NotificationCenter.default.removeObserver(self)
+        audioManager?.stopMusic()
     }
     
     // Colisão com inimigo com final do jogo
@@ -158,7 +172,7 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
     }
     
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first?.location(in: self) else { return }
+        guard !isGamePaused, touches.first != nil else { return }
 //        HapticManager.shared.vibrate(for: .light)
         switch status {
         case .intro:
@@ -176,12 +190,14 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
     }
     
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !isGamePaused, status == .playing else { return }
         spellManager.checkSpell(touches: touches, magicGems: magicGems, dTime: dTime)
         magicTouch.touchesMoved(touches: touches)
         lineNode.update(touches, spellManager: spellManager)
     }
     
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !isGamePaused else { return }
         if status == .playing {
             let deadGuy = enemy.castMagic(magic: spellManager.getGemArray())
             
@@ -237,11 +253,18 @@ class GameScene: SKScene, SKPhysicsContactDelegate {
     func pauseGame() {
         print("** game paused")
         isGamePaused = true
+        isPaused = true
+        physicsWorld.speed = 0
+        audioManager?.audioPlayer?.pause()
     }
     
     func unpauseGame() {
         print("** game unpaused")
         isGamePaused = false
+        isPaused = false
+        physicsWorld.speed = 1
+        lastUpdate = 0
+        audioManager?.audioPlayer?.play()
     }
     
     func setUpAudio() {

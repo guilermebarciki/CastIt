@@ -12,7 +12,7 @@ class SparkTouch {
     
     private var sparkTouch: SKEmitterNode = SKEmitterNode(fileNamed: "sparkTouch")!
     private var currentEmiter: SKEmitterNode?
-    private var parent: SKNode
+    private unowned let parent: SKNode
     
     init(parent: SKNode){
         sparkTouch.particleLifetime = 0.5

@@ -20,8 +20,8 @@ class EnemySpawner {
     var normalTextures: [SKTexture] = []
     
    
-    private var parent: SKNode
-    private var gameScene: GameScene
+    private unowned let parent: SKNode
+    private unowned let gameScene: GameScene
     
     var nextEnemy:TimeInterval     = 0
     
@@ -250,26 +250,21 @@ class EnemySpawner {
     
     func kill(enemyInxex: Int){
         
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            let e = self.enemySpawned.remove(at: enemyInxex)
-            let sprite = e.sprite as! SKSpriteNode
-            
-            self.gameScene.audioManager.playDyingSound()
-            
-            sprite.color = .red
-            sprite.blendMode = .add
-            sprite.colorBlendFactor = 0.5
-            
-            sprite.run(SKAction.sequence([
-                SKAction.group([
-                    SKAction.rotate(byAngle: 1, duration: 0.2),
-                    SKAction.fadeOut(withDuration: 0.2)
-                ]),
-                SKAction.wait(forDuration: 0),
-                SKAction.removeFromParent()]))
-        }
+        guard enemySpawned.indices.contains(enemyInxex) else { return }
+        let enemy = enemySpawned.remove(at: enemyInxex)
+        let sprite = enemy.sprite
+        gameScene.audioManager.playDyingSound()
+        sprite.physicsBody = nil
+        sprite.run(SKAction.sequence([
+            SKAction.wait(forDuration: 0.2),
+            SKAction.group([
+                SKAction.rotate(byAngle: 1, duration: 0.2),
+                SKAction.fadeOut(withDuration: 0.2)
+            ]),
+            SKAction.removeFromParent()
+        ]))
     }
-    
+
     func setBoosAnimation(sprite: SKSpriteNode, level: Int) {
         var animation = SKAction()
        //TODO SWITCH CASE
@@ -299,7 +294,7 @@ class Enemy {
     let lane:Int
     var level:Int
     let speed:Double
-    let controller:EnemySpawner
+    unowned let controller:EnemySpawner
     let size:Double = 20
     
     init(sprite: SKNode, lane: Int, level: Int, speed:Double, controller:EnemySpawner){

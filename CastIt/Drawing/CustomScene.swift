@@ -10,7 +10,7 @@ import SpriteKit
 
 
 class CustomScene {
-    var parent: SKScene!
+    unowned let parent: SKScene
     var node = SKNode()
 
     init(parent: SKScene){
