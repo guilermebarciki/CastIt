@@ -1,297 +1,270 @@
-//
-//  GameViewController.swift
-//  CastIt
-//
-//  Created by Guilerme Barciki on 31/01/22.
-//
-
 import UIKit
 import SpriteKit
-import GameplayKit
 import GoogleMobileAds
 
-class GameViewController: UIViewController, GADFullScreenContentDelegate {
+class GameViewController: UIViewController, FullScreenContentDelegate {
+    private var interstitial: InterstitialAd?
+    private var rewarded: RewardedAd?
+    private var loadingInterstitial = false
+    private var loadingRewarded = false
+    private var interstitialFailures = 0
+    private var rewardedFailures = 0
+    private var consentGeneration = 0
+    private var retries: [DispatchWorkItem] = []
+    private var rewardGranted = false
+    private var lastInterstitial = Date.distantPast
+    weak var menuController: MenuSceneViewController?
+    private lazy var banner = AdaptiveBanner(controller: self)
 
-    
-    private var interstitial: GADInterstitialAd?
-    private var rewarded: GADRewardedAd?
-    var menuController: MenuSceneViewController?
-  
-    lazy var continueScroll: ContinueScrollView = {
-        let scroll = ContinueScrollView(gameVC: self)
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.contentMode = .scaleAspectFit
-        return scroll
-    }()
-    private let banner: GADBannerView = {
-        let banner = GADBannerView()
-        banner.adUnitID = "ca-app-pub-4847648071121480/2504562618"
-        banner.load(GADRequest())
-        return banner
-    }()
-    
-    lazy var pauseScroll: PauseScrollView = {
-        let scroll = PauseScrollView(gameVC: self)
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.contentMode = .scaleAspectFit
-        return scroll
-    }()
-    
-    lazy var gameOverScroll: GameOverScrollView = {
-        let scroll = GameOverScrollView(gameVC: self)
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-//        scroll.contentMode = .scaleAspectFit
-        return scroll
-    }()
-    
+    lazy var continueScroll = ContinueScrollView(gameVC: self)
+    lazy var pauseScroll = PauseScrollView(gameVC: self)
+    lazy var gameOverScroll = GameOverScrollView(gameVC: self)
     lazy var pauseButton: UIButton = {
         let button = UIButton()
         button.translatesAutoresizingMaskIntoConstraints = false
         button.setImage(UIImage(named: "pauseButton"), for: .normal)
+        button.accessibilityLabel = "Pause game"
         button.alpha = 0.8
         return button
     }()
-    
-    var scene:GameScene!
-    var showingRewardAd: Bool = false
-    var showingInterstitialAd: Bool = false
-    
+
+    var scene: GameScene!
+    private(set) var showingRewardAd = false
+    private(set) var showingInterstitialAd = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        guard let skView = view as? SKView,
+              let gameScene = SKScene(fileNamed: "GameScene") as? GameScene else {
+            assertionFailure("GameScene or SKView missing from storyboard")
+            return
+        }
+        scene = gameScene
+        scene.gameVC = self
+        scene.scaleMode = UIDevice.current.userInterfaceIdiom == .phone ? .aspectFill : .resizeFill
+        if UIDevice.current.userInterfaceIdiom == .phone { scene.deviceType = .Iphone }
+        skView.presentScene(scene)
+        skView.ignoresSiblingOrder = true
+
         view.addSubview(pauseButton)
         NSLayoutConstraint.activate([
-            pauseButton.topAnchor.constraint(equalTo: view.topAnchor, constant: 20),
-            pauseButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            pauseButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            pauseButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             pauseButton.heightAnchor.constraint(equalToConstant: 50),
             pauseButton.widthAnchor.constraint(equalToConstant: 50)
         ])
         pauseButton.addTarget(self, action: #selector(pauseButtonPressed), for: .touchUpInside)
-        
-        if let view = self.view as! SKView? {
-            // Load the SKScene from 'GameScsuper.init(frame: .zero)ene.sks'
-            scene = SKScene(fileNamed: "GameScene") as? GameScene
-            scene.gameVC = self
-            // Set the scale mode to scale to fit the window
-            
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                scene.scaleMode = .aspectFill
-                scene.deviceType = .Iphone
-            }
-            
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                scene.scaleMode = .resizeFill
-            }
-            
-            
-            // Present the scene
-            view.presentScene(scene)
-            view.ignoresSiblingOrder = true
-//            view.showsFPS = true
-//            view.showsNodeCount = true
-        }
+        NotificationCenter.default.addObserver(self, selector: #selector(consentChanged),
+                                               name: AdConsent.changed, object: nil)
+    }
 
-        
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        banner.update()
         requestInterstitial()
         requestRewarded()
-        banner.rootViewController = self
-        view.addSubview(banner)
-        
     }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        
-        banner.frame = CGRect(x: 0,
-                              y: view.frame.height - 50,//* 0.9,
-                              width: 320,
-                              height: 50//view.frame.size.height * 0.9
-        )
+        banner.update()
     }
-    @objc func pauseButtonPressed(sender: UIButton!) {
-        print("buttonpressed")
-        self.scene.pauseGame()
-        
-        view.addSubview(pauseScroll)
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        banner.hide()
+    }
+
+    private func showOverlay(_ overlay: UIView) {
+        guard overlay.superview == nil else { return }
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(overlay)
+        let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            pauseScroll.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            pauseScroll.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-           pauseScroll.heightAnchor.constraint(equalToConstant: 408 * 0.8),
-            pauseScroll.widthAnchor.constraint(equalToConstant: 537 * 0.8),
+            overlay.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            overlay.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+            overlay.widthAnchor.constraint(equalTo: safe.widthAnchor),
+            overlay.heightAnchor.constraint(equalTo: safe.heightAnchor)
         ])
-        pauseButton.isHidden = true
-        
     }
+
+    @objc func pauseButtonPressed(sender: UIButton? = nil) {
+        guard scene != nil, scene.status == .playing,
+              !showingRewardAd, !showingInterstitialAd else { return }
+        scene.pauseGame()
+        showOverlay(pauseScroll)
+        pauseButton.isHidden = true
+    }
+
     func addContinueScroll() {
-        let viewHeight = view.bounds.height
-        view.addSubview(continueScroll)
-        NSLayoutConstraint.activate([
-            continueScroll.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            continueScroll.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            continueScroll.heightAnchor.constraint(equalToConstant: 408 * 0.8),
-            continueScroll.widthAnchor.constraint(equalToConstant: 537 * 0.8),
-//            continueScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-//            continueScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor)
-//            continueScroll.heightAnchor.constraint(equalToConstant: view.bounds.height * 0.2),
-//            continueScroll.widthAnchor.constraint(equalToConstant: view.bounds.height * 0.2 )
-        ])
+        scene.pauseGame()
+        showOverlay(continueScroll)
+        updateRewardAvailability()
     }
-    
-    func removeContinueScroll() {
-        continueScroll.removeFromSuperview()
-    }
-    
+    func removeContinueScroll() { continueScroll.removeFromSuperview() }
     func addGameOverScroll() {
-        let viewHeight = view.bounds.height
-        view.addSubview(gameOverScroll)
-        
-        NSLayoutConstraint.activate([
-            gameOverScroll.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            gameOverScroll.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            gameOverScroll.heightAnchor.constraint(equalToConstant: view.bounds.height * 0.5),
-            gameOverScroll.widthAnchor.constraint(equalToConstant: view.bounds.width * 0.5)
-        ])
+        gameOverScroll.youGotText.text = "You got \(Int(scene.scoreControler.showScore())) points"
+        showOverlay(gameOverScroll)
     }
-    
-    func removeGameOverScrollScroll() {
-        
-        gameOverScroll.removeFromSuperview()
+    func removeGameOverScrollScroll() { gameOverScroll.removeFromSuperview() }
+    func addPauseScroll() { showOverlay(pauseScroll) }
+    func removePauseScroll() { pauseScroll.removeFromSuperview() }
+    func showPauseButton() { pauseButton.isHidden = false }
+    func removePauseButton() { pauseButton.isHidden = true }
+
+    @objc private func consentChanged() {
+        consentGeneration += 1
+        retries.forEach { $0.cancel() }
+        retries.removeAll()
+        interstitial = nil
+        rewarded = nil
+        loadingInterstitial = false
+        loadingRewarded = false
+        interstitialFailures = 0
+        rewardedFailures = 0
+        updateRewardAvailability()
+        requestInterstitial()
+        requestRewarded()
     }
-    
-    func addPauseScroll() {
-        view.addSubview(pauseScroll)
-        
-        NSLayoutConstraint.activate([
-            pauseScroll.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            pauseScroll.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            pauseScroll.heightAnchor.constraint(equalToConstant: view.bounds.height),
-            pauseScroll.widthAnchor.constraint(equalToConstant: view.bounds.width)
-        ])
+
+    private var canLoad: Bool {
+        AdConsent.shared.canRequestAds && viewIfLoaded?.window != nil
     }
-    
-    func removePauseScroll() {
-        print("removing pause scroll")
-        pauseScroll.removeFromSuperview()
-    }
-    
-    func showPauseButton() {
-        pauseButton.isHidden = false
-    }
-    
-    func removePauseButton() {
-        pauseButton.isHidden = true
-    }
-    
+
     func requestRewarded() {
-        let request = GADRequest()
-        GADRewardedAd.load(
-            withAdUnitID: "ca-app-pub-4847648071121480/6672633254",
-            request: request, completionHandler: { [self] ad, error in
-                if let error = error {
-                    print("Failed to load rewarded ad with error: \(error.localizedDescription)")
-                    return
-                }
-                rewarded = ad
-                rewarded?.fullScreenContentDelegate = self
-        })
-    }
-    
-    func showRewardedAD(){
-        showingRewardAd = true
-        print("teste - reward showed")
-        if let rewarded = rewarded {
-            rewarded.present(fromRootViewController: self, userDidEarnRewardHandler: {
-                //let reward = rewarded.adReward
-                print("teste - rewarded1")
-                self.scene.getReward()
-            })
+        guard canLoad, rewarded == nil, !loadingRewarded else { return }
+        loadingRewarded = true
+        let generation = consentGeneration
+        RewardedAd.load(with: AdUnits.rewarded, request: Request()) { [weak self] ad, error in
+            guard let self = self, generation == self.consentGeneration else { return }
+            self.loadingRewarded = false
+            if let error = error {
+                logAdError("rewarded load", error)
+                self.rewardedFailures += 1
+                self.scheduleRetry(attempt: self.rewardedFailures) { [weak self] in self?.requestRewarded() }
+            } else if AdConsent.shared.canRequestAds {
+                self.rewarded = ad
+                self.rewarded?.fullScreenContentDelegate = self
+                self.rewardedFailures = 0
+            }
+            self.updateRewardAvailability()
         }
-        else {
-            print("Ad wasn't ready")
-        }
-    }
-    
-    func requestInterstitial() {
-        // Load Interstitial AD
-        let request = GADRequest()
-        GADInterstitialAd.load(withAdUnitID:"ca-app-pub-4847648071121480/3965567108",
-                                    request: request,
-                          completionHandler: { [self] ad, error in
-                            if let error = error {
-                              print("Failed to load interstitial ad with error: \(error.localizedDescription)")
-                              return
-                            }
-                            interstitial = ad
-                            interstitial?.fullScreenContentDelegate = self
-                          }
-        )
-    }
-    
-    func showInterstitialAD() {
-        if let interstitial = interstitial {
-            showingInterstitialAd = true
-            print("teste - show interstitialAD")
-            showingInterstitialAd = true
-          interstitial.present(fromRootViewController: self)
-        } else {
-          print("Ad wasn't ready")
-        }
-    }
-    
-    /// Tells the delegate that the ad failed to present full screen content.
-    func ad(_ ad: GADFullScreenPresentingAd, didFailToPresentFullScreenContentWithError error: Error) {
-      print("Ad did fail to present full screen content.")
     }
 
-    /// Tells the delegate that the ad presented full screen content.
-    func adWillPresentFullScreenContent(_ ad: GADFullScreenPresentingAd) {
-      print("Ad did present full screen content.")
-        //PAUSAR MUSICA E JOGO
-    }
-
-    /// Tells the delegate that the ad dismissed full screen content.
-    func adDidDismissFullScreenContent(_ ad: GADFullScreenPresentingAd) {
-        print("Ad did dismiss full screen content.")
-        if showingRewardAd {
+    func showRewardedAD() {
+        guard !showingRewardAd, !showingInterstitialAd,
+              scene.status == .wantContinue else { return }
+        guard AdConsent.shared.canRequestAds, let ad = rewarded else {
+            showAdUnavailable()
             requestRewarded()
-            showingRewardAd = false
+            return
         }
-        if showingInterstitialAd {
+        rewarded = nil // Each full-screen object can be presented once.
+        showingRewardAd = true
+        rewardGranted = false
+        updateRewardAvailability()
+        continueScroll.closeButton.isEnabled = false
+        scene.pauseGame()
+        scene.audioManager.audioPlayer?.pause()
+        ad.present(from: self) { [weak self] in
+            guard let self = self, self.showingRewardAd, !self.rewardGranted else { return }
+            self.rewardGranted = true
+            self.scene.getReward()
+            self.scene.audioManager.audioPlayer?.pause()
+        }
+    }
+
+    func requestInterstitial() {
+        guard canLoad, interstitial == nil, !loadingInterstitial else { return }
+        loadingInterstitial = true
+        let generation = consentGeneration
+        InterstitialAd.load(with: AdUnits.interstitial, request: Request()) { [weak self] ad, error in
+            guard let self = self, generation == self.consentGeneration else { return }
+            self.loadingInterstitial = false
+            if let error = error {
+                logAdError("interstitial load", error)
+                self.interstitialFailures += 1
+                self.scheduleRetry(attempt: self.interstitialFailures) { [weak self] in self?.requestInterstitial() }
+            } else if AdConsent.shared.canRequestAds {
+                self.interstitial = ad
+                self.interstitial?.fullScreenContentDelegate = self
+                self.interstitialFailures = 0
+            }
+        }
+    }
+
+    @discardableResult
+    func showInterstitialAD() -> Bool {
+        guard !showingRewardAd, !showingInterstitialAd, AdConsent.shared.canRequestAds,
+              Date().timeIntervalSince(lastInterstitial) >= 120,
+              let ad = interstitial else {
             requestInterstitial()
-            showingInterstitialAd = false
+            return false
         }
-        
+        interstitial = nil
+        showingInterstitialAd = true
+        lastInterstitial = Date()
+        scene.pauseGame()
+        scene.audioManager.audioPlayer?.pause()
+        ad.present(from: self)
+        return true
+    }
+
+    private func scheduleRetry(attempt: Int, action: @escaping () -> Void) {
+        guard attempt <= 3 else { return }
+        let work = DispatchWorkItem(block: action)
+        retries.append(work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(15 * attempt), execute: work)
+    }
+
+    private func updateRewardAvailability() {
+        guard isViewLoaded, scene != nil else { return }
+        continueScroll.setAdAvailable(rewarded != nil && AdConsent.shared.canRequestAds &&
+                                     !showingRewardAd && !showingInterstitialAd)
+    }
+
+    private func showAdUnavailable() {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "Ad unavailable",
+                                      message: "No video is available right now. You can try again later or close this panel to finish the round.",
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+
+    private func finishAd() {
+        let wasRewarded = showingRewardAd
+        let wasInterstitial = showingInterstitialAd
+        showingRewardAd = false
+        showingInterstitialAd = false
+        continueScroll.closeButton.isEnabled = true
+        updateRewardAvailability()
         if scene.status == .playing {
-            scene.unpauseGame()
+            if UIApplication.shared.applicationState == .active {
+                scene.unpauseGame()
+            } else {
+                pauseButtonPressed()
+            }
+        } else if UIApplication.shared.applicationState == .active {
+            scene.audioManager.audioPlayer?.play()
         }
-        //VOLTAR MÚSICA E JOGO
-    }
-    
-    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
-        return .all// or .top
-    }
-    
-    override var shouldAutorotate: Bool {
-        return true
+        if wasRewarded { requestRewarded() }
+        if wasInterstitial { requestInterstitial() }
     }
 
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        return .landscape
+    func ad(_ ad: FullScreenPresentingAd, didFailToPresentFullScreenContentWithError error: Error) {
+        logAdError("fullscreen presentation", error)
+        finishAd()
     }
+    func adDidDismissFullScreenContent(_ ad: FullScreenPresentingAd) { finishAd() }
 
-    override var prefersStatusBarHidden: Bool {
-        return true
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
+    override var shouldAutorotate: Bool { true }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    override var prefersStatusBarHidden: Bool { true }
+
+    deinit {
+        retries.forEach { $0.cancel() }
+        NotificationCenter.default.removeObserver(self)
     }
-}
-public enum UIUserInterfaceIdiom : Int {
-
-    case unspecified
-
-    case phone // iPhone and iPod touch style UI
-
-    case pad // iPad style UI
-
-    @available(iOS 9.0, *)
-    case tv // Apple TV style UI
-
-    @available(iOS 9.0, *)
-    case carPlay // CarPlay style UI
 }

@@ -1,70 +1,84 @@
-//
-//  LeaderBoardManager.swift
-//  CastIt
-//
-//  Created by Guilerme Barciki on 09/02/22.
-//
-
 import GameKit
 
-class LeaderboardManager: NSObject, GKGameCenterControllerDelegate {
+final class LeaderboardManager: NSObject, GKGameCenterControllerDelegate {
     static let shared = LeaderboardManager()
-    
-    // Leaderboard variables
-    var gcEnabled = Bool() // Check if the user has Game Center enabled
-    var gcDefaultLeaderBoard = String() // Check the default leaderboardID
-    
+    private(set) var gcEnabled = false
+    private(set) var gcDefaultLeaderBoard: String?
+    private weak var presenter: UIViewController?
+    private var authenticationStarted = false
+    private var pendingLogin: UIViewController?
+
     func authenticateLocalPlayer(presentingVC: UIViewController?) {
-        let localPlayer: GKLocalPlayer = GKLocalPlayer.local
-        
-        localPlayer.authenticateHandler = {(ViewController, error) -> Void in
-            if ((ViewController) != nil) {
-                // Show game center login if player is not logged in
-                presentingVC!.present(ViewController!, animated: true, completion: nil)
-            }
-            else if (localPlayer.isAuthenticated) {
-                
-                // Player is already authenticated and logged in
-                self.gcEnabled = true
-                
-                // Get the default leaderboard ID
-                localPlayer.loadDefaultLeaderboardIdentifier(completionHandler: { (leaderboardIdentifer, error) in
-                    if error != nil {
-                        print(error!)
-                    }
-                    else {
-                        self.gcDefaultLeaderBoard = leaderboardIdentifer!
-                    }
-                })
-            }
-            else {
-                // Game center is not enabled on the user's device
-                self.gcEnabled = false
-                print("Local player could not be authenticated!")
-                print(error!)
-            }
+        guard let presentingVC = presentingVC,
+              presentingVC.viewIfLoaded?.window != nil else { return }
+        presenter = presentingVC
+        if let login = pendingLogin, presentingVC.presentedViewController == nil {
+            pendingLogin = nil
+            presentingVC.present(login, animated: true)
         }
-    }
-    
-    func updateScore(with value:Int) {
-        if (self.gcEnabled) {
-            GKLeaderboard.submitScore(value, context: 0, player: GKLocalPlayer.local, leaderboardIDs: [self.gcDefaultLeaderBoard], completionHandler: {error in
-                if error != nil {
-                    print("Error updating score: \(error!)")
+        guard !authenticationStarted else { return }
+        authenticationStarted = true
+        GKLocalPlayer.local.authenticateHandler = { [weak self] login, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.gcEnabled = GKLocalPlayer.local.isAuthenticated
+                self.gcDefaultLeaderBoard = nil
+                if let login = login {
+                    if let presenter = self.presenter,
+                       presenter.viewIfLoaded?.window != nil,
+                       presenter.presentedViewController == nil {
+                        presenter.present(login, animated: true)
+                    } else {
+                        self.pendingLogin = login
+                    }
+                    return
                 }
-            })
+                if let error = error {
+                    let error = error as NSError
+                    print("Game Center authentication: \(error.domain) \(error.code)")
+                }
+                guard self.gcEnabled else { return } // Offline/cancelled login never blocks play.
+                GKLocalPlayer.local.loadDefaultLeaderboardIdentifier { [weak self] identifier, error in
+                    DispatchQueue.main.async {
+                        guard GKLocalPlayer.local.isAuthenticated, error == nil,
+                              let identifier = identifier, !identifier.isEmpty else { return }
+                        self?.gcDefaultLeaderBoard = identifier
+                    }
+                }
+            }
         }
     }
-    
-    
-    func navigateToLeaderboard(presentingVC: UIViewController?) {
-        let gameCenterVC = GKGameCenterViewController(leaderboardID: self.gcDefaultLeaderBoard, playerScope: .global, timeScope: .allTime)
-        gameCenterVC.gameCenterDelegate = self
-        presentingVC!.present(gameCenterVC, animated: true, completion: nil)
+
+    func updateScore(with value: Int) {
+        guard GKLocalPlayer.local.isAuthenticated, gcEnabled,
+              let identifier = gcDefaultLeaderBoard else { return }
+        GKLeaderboard.submitScore(value, context: 0, player: GKLocalPlayer.local,
+                                  leaderboardIDs: [identifier]) { error in
+            if let error = error {
+                let error = error as NSError
+                print("Game Center score: \(error.domain) \(error.code)")
+            }
+        }
     }
-    
+
+    func navigateToLeaderboard(presentingVC: UIViewController?) {
+        guard let presenter = presentingVC, presenter.viewIfLoaded?.window != nil,
+              presenter.presentedViewController == nil else { return }
+        guard GKLocalPlayer.local.isAuthenticated, let identifier = gcDefaultLeaderBoard else {
+            let alert = UIAlertController(title: "Leaderboard unavailable",
+                                          message: "You can keep playing without Game Center. Sign in to Game Center in Settings to use leaderboards.",
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            presenter.present(alert, animated: true)
+            return
+        }
+        let controller = GKGameCenterViewController(leaderboardID: identifier,
+                                                    playerScope: .global, timeScope: .allTime)
+        controller.gameCenterDelegate = self
+        presenter.present(controller, animated: true)
+    }
+
     func gameCenterViewControllerDidFinish(_ gameCenterViewController: GKGameCenterViewController) {
-        
-        gameCenterViewController.dismiss(animated:true)
+        gameCenterViewController.dismiss(animated: true)
     }
 }

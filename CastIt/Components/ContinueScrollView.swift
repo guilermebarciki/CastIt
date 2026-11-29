@@ -10,7 +10,7 @@ import UIKit
 
 class ContinueScrollView: UIView {
     
-    var gameVC: GameViewController
+    unowned let gameVC: GameViewController
     
     init(gameVC: GameViewController) {
         self.gameVC = gameVC
@@ -75,11 +75,16 @@ class ContinueScrollView: UIView {
     func setContinueScrollConstraint() {
        
         
+        let preferredScrollWidth = scroll.widthAnchor.constraint(equalToConstant: 537 * 0.8)
+        preferredScrollWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             scroll.centerXAnchor.constraint(equalTo: centerXAnchor),
             scroll.centerYAnchor.constraint(equalTo: centerYAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: 408 * 0.8),
-            scroll.widthAnchor.constraint(equalToConstant: 537 * 0.8),
+            scroll.widthAnchor.constraint(lessThanOrEqualToConstant: 537 * 0.8),
+            scroll.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -16),
+            scroll.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24),
+            scroll.widthAnchor.constraint(equalTo: scroll.heightAnchor, multiplier: 537.0 / 408.0),
+            preferredScrollWidth,
             
             closeButton.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 50),
             closeButton.trailingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: -40),
@@ -102,11 +107,31 @@ class ContinueScrollView: UIView {
         
         
     }
+    private lazy var availabilityLabel: UILabel = {
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .black
+        label.textAlignment = .center
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: adButton.bottomAnchor, constant: 8),
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24)
+        ])
+        return label
+    }()
+
+    func setAdAvailable(_ available: Bool) {
+        adButton.isEnabled = available
+        adButton.alpha = available ? 1 : 0.4
+        adButton.accessibilityLabel = available ? "Watch video to continue" : "Video unavailable"
+        availabilityLabel.text = available ? "Watch a video to continue" : "Video unavailable. Close to finish this round."
+    }
+
     @objc func adPressed(sender: UIButton!) {
         
-        gameVC.scene.pauseGame()
         gameVC.showRewardedAD()
-        gameVC.scene.audioManager.stopMusic()
     }
     @objc func closePressed(sender: UIButton!) {
         

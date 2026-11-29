@@ -10,7 +10,7 @@ import SpriteKit
 
 class SpellManager {
     private var gemArray: [Int] = []
-    private let parent: SKNode
+    private unowned let parent: SKNode
     var magicLine = SKShapeNode()
     var startPoint: CGPoint?
     var arrayCGPoint: [CGPoint] = []
