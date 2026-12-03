@@ -23,6 +23,16 @@ final class RecoveryTests: XCTestCase {
         XCTAssertEqual(game.scene.status, .intro)
     }
 
+    func testRewardAvailabilityUpdateDoesNotPauseTheGame() throws {
+        let game = try makeGame()
+        // Reward callbacks and consent changes create the hidden continue overlay.
+        NotificationCenter.default.post(name: AdConsent.changed, object: nil)
+        XCTAssertNil(game.continueScroll.superview)
+        XCTAssertFalse(game.scene.isGamePaused)
+        XCTAssertFalse(game.scene.isPaused)
+        XCTAssertEqual(game.scene.status, .intro)
+    }
+
     func testUnavailableRewardDoesNotLockPresentationOrGrantContinue() throws {
         let game = try makeGame()
         game.scene.status = .wantContinue

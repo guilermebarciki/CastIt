@@ -16,7 +16,6 @@ class ContinueScrollView: UIView {
         self.gameVC = gameVC
 //        isUserInteractionEnabled = true
         super.init(frame: .zero)
-        gameVC.scene.pauseGame()
         addContinueScroll()
         adButton.addTarget(self, action: #selector(adPressed), for: .touchUpInside)
         closeButton.addTarget(self, action: #selector(closePressed), for: .touchUpInside)
